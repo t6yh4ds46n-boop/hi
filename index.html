@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My Extreme Demons</title>
+<style>
+  body{margin:0 auto;max-width:640px;padding:16px;background:#111318;color:#eee;font-family:system-ui,sans-serif}
+  h1{font-size:1.4rem;margin:0 0 4px}
+  #status,.muted{color:#9aa;font-size:.85rem}
+  input[type=search]{width:100%;box-sizing:border-box;padding:12px;margin:12px 0 4px;border-radius:10px;border:1px solid #333;background:#1b1e26;color:#eee;font-size:1rem}
+  button,label.btn{background:#2a2f3b;color:#eee;border:0;border-radius:8px;padding:8px 12px;font-size:.9rem;cursor:pointer}
+  .result{display:block;width:100%;text-align:left;margin:4px 0}
+  .card{position:relative;margin:12px 0;border-radius:14px;overflow:hidden;background:#1b1e26}
+  .card img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;background:#252a35}
+  .info{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 12px}
+  .pos{font-size:1.5rem;font-weight:800;margin-right:8px}
+  .done img{filter:grayscale(1) brightness(.6)}
+  .up{color:#ff7b7b}.down{color:#7bdc8b}
+  footer{display:flex;gap:8px;margin:24px 0}
+</style>
+</head>
+<body>
+<h1>My Extreme Demons</h1>
+<div id="status">Loading the list…</div>
+<input type="search" id="q" placeholder="Search a level to add…" autocomplete="off">
+<div id="results"></div>
+<div id="list"></div>
+<footer>
+  <button id="export">Back up my list</button>
+  <label class="btn">Restore<input type="file" id="import" accept=".json" hidden></label>
+</footer>
+<script>
+const API = "https://api.aredl.net/v2/api/aredl/levels";
+const $ = id => document.getElementById(id);
+const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { $("status").textContent = "Warning: this browser is not saving your list."; } };
+
+let mine = load("mine", []);      // {id, name, level_id, position, change, done}
+let levels = load("levels", []);  // last copy of the list, used if offline
+
+function el(tag, text, cls) {
+  const e = document.createElement(tag);
+  if (text) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+}
+
+async function refresh() {
+  try {
+    const res = await fetch(API, { cache: "no-store" });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    levels = await res.json();
+    save("levels", levels);
+    const byId = new Map(levels.map(l => [l.id, l]));
+    for (const m of mine) {
+      const l = byId.get(m.id);
+      if (!l) continue;
+      if (l.position !== m.position) m.change = l.position - m.position;
+      m.position = l.position;
+      m.name = l.name;
+    }
+    save("mine", mine);
+    $("status").textContent = "Updated " + new Date().toLocaleString() + " · " + levels.length + " levels";
+  } catch (err) {
+    $("status").textContent = "Couldn't reach AREDL, showing saved positions. (" + err.message + ")";
+  }
+  render();
+  search();
+}
+
+function render() {
+  const box = $("list");
+  box.replaceChildren();
+  if (!mine.length) box.append(el("p", "No levels yet. Search above to add one.", "muted"));
+  const sorted = [...mine].sort((a, b) => a.done - b.done || b.position - a.position);
+  for (const m of sorted) {
+    const card = el("div", "", m.done ? "card done" : "card");
+    const img = el("img");
+    img.src = "https://levelthumbs.prevter.me/thumbnail/" + Number(m.level_id);
+    img.alt = "";
+    img.loading = "lazy";
+    img.onerror = () => img.style.visibility = "hidden";
+
+    const text = el("div");
+    text.append(el("span", "#" + m.position, "pos"), el("strong", m.name));
+    if (m.change) {
+      // positive change = larger number = moved down the list
+      const moved = m.change > 0 ? "▼ " + m.change : "▲ " + -m.change;
+      text.append(el("div", moved + " at last change", m.change > 0 ? "down" : "up"));
+    }
+    const btns = el("div");
+    const done = el("button", m.done ? "Undo" : "Beaten ✓");
+    done.onclick = () => { m.done = !m.done; save("mine", mine); render(); };
+    const del = el("button", "✕");
+    del.title = "Remove";
+    del.onclick = () => {
+      if (!confirm("Remove " + m.name + "?")) return;
+      mine = mine.filter(x => x !== m); save("mine", mine); render(); search();
+    };
+    btns.append(done, " ", del);
+
+    const info = el("div", "", "info");
+    info.append(text, btns);
+    card.append(img, info);
+    box.append(card);
+  }
+}
+
+function search() {
+  const q = $("q").value.trim().toLowerCase();
+  const box = $("results");
+  box.replaceChildren();
+  if (!q) return;
+  const have = new Set(mine.map(m => m.id));
+  const hits = levels.filter(l => !have.has(l.id) && l.name.toLowerCase().includes(q)).slice(0, 8);
+  for (const l of hits) {
+    const b = el("button", "+ #" + l.position + "  " + l.name + (l.two_player ? " (2P)" : ""), "result");
+    b.onclick = () => {
+      mine.push({ id: l.id, name: l.name, level_id: l.level_id, position: l.position, change: 0, done: false });
+      save("mine", mine);
+      $("q").value = "";
+      search(); render();
+    };
+    box.append(b);
+  }
+  if (!hits.length) box.append(el("p", "No matches.", "muted"));
+}
+
+$("q").oninput = search;
+$("export").onclick = () => {
+  const a = el("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(mine)], { type: "application/json" }));
+  a.download = "my-extremes-backup.json";
+  a.click();
+};
+$("import").onchange = async e => {
+  try {
+    const data = JSON.parse(await e.target.files[0].text());
+    if (!Array.isArray(data)) throw new Error();
+    mine = data; save("mine", mine); refresh();
+  } catch { alert("That isn't a backup file from this app."); }
+  e.target.value = "";
+};
+// update when the app is reopened from the background too
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+
+render();
+refresh();
+</script>
+</body>
+</html>
